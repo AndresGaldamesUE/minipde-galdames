@@ -1,6 +1,7 @@
 """Stationary 1D diffusion with Dirichlet and Robin boundary conditions."""
 
 import numpy as np
+from scipy.integrate import simpson
 
 
 def assemble_diffusion_1d(x, conductivity, source, left, h_c, ambient):
@@ -58,3 +59,71 @@ def assemble_diffusion_1d(x, conductivity, source, left, h_c, ambient):
 
     # 7. Return the assembled linear system.
     return A, b
+def energy_balance(x, u, conductivity, source, h_c, ambient):
+    """Evaluate independent physical and discrete energy conservation.
+
+    Assumes a valid uniform grid and compatible temperature solution.
+    All fluxes and integrated sources are per unit cross-sectional area.
+    """
+    x = np.asarray(x, dtype=float)
+    u = np.asarray(u, dtype=float)
+
+    dx = x[1] - x[0]
+    k = np.asarray(conductivity(x), dtype=float)
+    q = np.asarray(source(x), dtype=float)
+
+    # 1. Independent reconstruction of left boundary flux.
+    derivative_left = (
+        4.0 * (u[1] - u[0]) - (u[2] - u[0])
+    ) / (2.0 * dx)
+
+    flux_left = -k[0] * derivative_left
+
+    # 2. Right boundary flux from the Robin condition.
+    flux_right = h_c * (u[-1] - ambient)
+
+    # 3. Independent source integration using Simpson's rule.
+    source_simpson = simpson(q, x=x)
+
+    # 4. Source integration consistent with discrete assembly.
+    source_trapezoidal = dx * (
+        0.5 * q[0] + np.sum(q[1:-1]) + 0.5 * q[-1]
+    )
+
+    # 5. Recover conservative discrete left boundary flux.
+    k_face_left = 0.5 * (k[0] + k[1])
+
+    flux_first_face = (
+        -k_face_left * (u[1] - u[0]) / dx
+    )
+
+    flux_left_discrete = (
+        flux_first_face - 0.5 * q[0] * dx
+    )
+
+    # 6. Independent physical balance.
+    balance = flux_right - flux_left - source_simpson
+
+    # 7. Discrete conservation balance.
+    balance_discrete = (
+        flux_right - flux_left_discrete - source_trapezoidal
+    )
+
+    # 8. Relative physical balance defect.
+    scale = max(
+        abs(flux_left) + abs(source_simpson),
+        abs(flux_right),
+    )
+
+    relative_balance = abs(balance) / scale if scale > 0 else 0.0
+
+    return {
+        "flux_left": flux_left,
+        "flux_right": flux_right,
+        "source_simpson": source_simpson,
+        "source_trapezoidal": source_trapezoidal,
+        "flux_left_discrete": flux_left_discrete,
+        "balance": balance,
+        "balance_discrete": balance_discrete,
+        "relative_balance": relative_balance,
+    }

@@ -3,8 +3,11 @@
 import numpy as np
 import pytest
 
-from minipde import uniform_grid
-from minipde.models.diffusion_stationary import assemble_diffusion_1d
+from minipde import solve_linear_system, uniform_grid
+from minipde.models.diffusion_stationary import (
+    assemble_diffusion_1d,
+    energy_balance,
+)
 
 
 def test_assembly():
@@ -113,3 +116,85 @@ def test_temperature_reference_invariance():
     u_c = np.linalg.solve(A_c, b_c)
 
     np.testing.assert_allclose(u_k - u_c, offset, rtol=0, atol=1e-9)
+def test_thomas_numpy_equivalence():
+    """Both direct solvers must solve the same conservative system."""
+    for n in (5, 21, 161):
+        x = uniform_grid(0.0, 1.0, n)
+
+        for h_c in (0.0, 40.0):
+            A, b = assemble_diffusion_1d(
+                x,
+                lambda x: 10.0 + 10.0 * x,
+                lambda x: 100.0 + 600.0 * x + 900.0 * x**2,
+                350.0, h_c, 310.0,
+            )
+
+            u_numpy = np.linalg.solve(A, b)
+            result = solve_linear_system(A, b, method="thomas")
+
+            assert result.converged
+
+            np.testing.assert_allclose(
+                result.x, u_numpy, rtol=0, atol=1e-8
+            )
+
+            assert np.linalg.norm(
+                b - A @ result.x
+            ) / np.linalg.norm(b) < 1e-10
+
+            assert np.linalg.norm(
+                b - A @ u_numpy
+            ) / np.linalg.norm(b) < 1e-10
+def test_global_energy_balance():
+    """Verify physical balance convergence and discrete conservation."""
+    def conductivity(x):
+        return 10.0 + 10.0 * x
+
+    def source(x):
+        return 100.0 + 600.0 * x + 900.0 * x**2
+
+    defects = []
+
+    for n in (21, 41, 81, 161):
+        x = uniform_grid(0.0, 1.0, n)
+        dx = x[1] - x[0]
+
+        A, b = assemble_diffusion_1d(
+            x, conductivity, source,
+            350.0, 40.0, 310.0,
+        )
+
+        u = solve_linear_system(A, b, method="thomas").x
+
+        result = energy_balance(
+            x, u, conductivity, source, 40.0, 310.0
+        )
+
+        # Simpson must integrate our quadratic source exactly.
+        assert result["source_simpson"] == pytest.approx(
+            700.0, abs=1e-10, rel=0
+        )
+
+        # Verify the independently derived trapezoidal integral.
+        expected_trapezoidal = 700.0 + 150.0 * dx**2
+
+        assert result["source_trapezoidal"] == pytest.approx(
+            expected_trapezoidal, abs=1e-10, rel=0
+        )
+
+        # Verify conservation of the discrete equations.
+        assert abs(result["balance_discrete"]) < 1e-7
+
+        defects.append(abs(result["balance"]))
+
+    defects = np.asarray(defects)
+    orders = np.log2(defects[:-1] / defects[1:])
+
+    # Physical energy balance must converge at second order.
+    assert np.all((orders > 1.9) & (orders < 2.1))
+
+    # Independent physical accuracy on the finest mesh.
+    assert defects[-1] < 0.02
+    assert abs(result["flux_left"] - 100.0) < 0.02
+    assert abs(result["flux_left_discrete"] - 100.0) < 0.02
+    assert abs(result["flux_right"] - 800.0) < 0.02
