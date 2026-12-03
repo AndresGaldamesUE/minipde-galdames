@@ -198,3 +198,45 @@ def test_global_energy_balance():
     assert abs(result["flux_left"] - 100.0) < 0.02
     assert abs(result["flux_left_discrete"] - 100.0) < 0.02
     assert abs(result["flux_right"] - 800.0) < 0.02
+def test_bidirectional_heat_evacuation():
+    """Both end interfaces remove heat in the graded physical cases."""
+    x = uniform_grid(0.0, 0.2, 161)
+    dx = x[1] - x[0]
+
+    def source(x):
+        return np.full_like(x, 100_000.0)
+
+    references = (
+        (20.0, 40.0, -10525.015243096, 63.813960552),
+        (40.0, 20.0, -12072.858394614, 60.391832077),
+    )
+
+    for k0, k1, j0, peak_c in references:
+        def conductivity(x, k0=k0, k1=k1):
+            return k0 + (k1 - k0) * x / 0.2
+
+        A, b = assemble_diffusion_1d(
+            x, conductivity, source, 313.15, 300.0, 293.15
+        )
+
+        u = solve_linear_system(A, b, method="thomas").x
+
+        result = energy_balance(
+            x, u, conductivity, source, 300.0, 293.15
+        )
+
+        assert result["flux_left"] < 0 < result["flux_right"]
+
+        assert abs(result["flux_left"] - j0) < 1.0
+        assert abs(result["flux_right"] - (j0 + 20_000.0)) < 1.0
+
+        assert result["source_simpson"] == pytest.approx(
+            20_000.0, abs=1e-8, rel=0
+        )
+
+        assert abs(result["balance_discrete"]) < 1e-6
+        assert abs(result["balance"]) < 1.0
+
+        assert abs(np.max(u) - 273.15 - peak_c) < 1e-3
+
+        assert abs(x[np.argmax(u)] + j0 / 100_000.0) <= dx
